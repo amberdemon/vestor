@@ -2,7 +2,7 @@
 
 [Tracker #49](https://github.com/amberdemon/vestor/issues/49) · [Contract issue #50](https://github.com/amberdemon/vestor/issues/50) · [Specification](SPEC.md) · [M1 release](M1_RELEASE_VERIFICATION.md) · [M2 release](M2_RELEASE_VERIFICATION.md)
 
-**Status: normative implementation contract, not shipped functionality.** M1/M2 remain the implemented product. This document governs the whole M3 milestone; later issue PRs implement its parts. Contract approval requires an independent different-model financial review of the exact final head. Milestone acceptance also requires its final integration/verification issue, local UI, canonical checks and recorded limitations.
+**Status: normative implementation contract, not shipped functionality.** M1/M2 remain the user-facing product; the pure M3.2 scenario overlay domain is implemented separately (see SPEC). Later M3 tax, NI, optimisation, cash and interface capabilities remain planned. This document governs the whole M3 milestone; later issue PRs implement its parts. Contract approval requires an independent different-model financial review of the exact final head. Milestone acceptance also requires its final integration/verification issue, local UI, canonical checks and recorded limitations.
 
 Rules researched **26 November 2026**, effective **6 April 2026 through 5 April 2027 inclusive**. Proposed additional version: `uk-eng-ni-m3-2026-27-v1`; retain M1 `uk-eng-ni-2026-27-v1` and M2 `uk-eng-ni-cgt-2026-27-v1` provenance independently. These are pinned versions, not an automatic latest-rules selector. Recheck sources before release; never apply announced or enacted 2027/28 rules to 2026/27.
 
