@@ -11,12 +11,14 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import Any
 
+from .ani import calculate_ani
 from .events import _require_text
 from .fx import FxPurpose, FxRate, FxRates
 from .m2 import M2Inputs
 from .primitives import InputError, Problem, display_gbp, validate_gbp
 from .share_evidence import ShareSource, _date, _decimal
 from .tax_year import TaxRules, select_tax_rules
+from .vest_valuation import value_vest
 
 Value = Decimal | date | str | None
 
@@ -101,6 +103,14 @@ def _records(raw: M2Inputs) -> tuple[dict[str, tuple[str, Any, str]], set[str]]:
     """Index only editable records; reject collisions with all other source IDs too."""
     index: dict[str, tuple[str, Any, str]] = {}
     seen: set[str] = set()
+    owners: dict[str, int] = {}
+    duplicated: set[str] = set()
+    canonical_pairs = {}
+    for detail in raw.vests:
+        key = detail.vest.source.event_id
+        linked = [item for item in raw.ani.rsu_events if item.money.event_id == key]
+        if detail.manual_vest_id == key and len(linked) == 1:
+            canonical_pairs[key] = {id(detail.vest.source), id(linked[0].money)}
 
     def visit(value: Any) -> None:
         if not is_dataclass(value):
@@ -112,7 +122,11 @@ def _records(raw: M2Inputs) -> tuple[dict[str, tuple[str, Any, str]], set[str]]:
             item = getattr(value, field.name)
             if field.name in ("event_id", "period_id", "reduction_id"):
                 if item in seen:
-                    raise InputError("source_id", "Each source identifier must be unique.")
+                    if item in duplicated or {owners[item], id(value)} != canonical_pairs.get(item):
+                        raise InputError("source_id", "Each source identifier must be unique except an explicitly linked canonical vest.")
+                    duplicated.add(item)
+                else:
+                    owners[item] = id(value)
                 seen.add(item)
             else:
                 visit(item)
@@ -184,9 +198,15 @@ def apply_scenario(baseline: Baseline, scenario: Scenario) -> AppliedScenario:
         if override.assumed_on > scenario.as_of:
             raise InputError("assumed_on", "The assumption cannot postdate the scenario as-of date.")
         key, field = override.source_id, override.field
-        if key not in index or key in replaced:
+        if key not in index:
             raise InputError("source_id", "Target an active, supplied forecast source.")
         group, record, status = index[key]
+        if key in replaced:
+            # Benefit replacements apply to covered days, unlike whole-event replacements.
+            resolved = calculate_ani(raw.ani).benefits if group == "benefits" else None
+            if resolved is None or not any(line.source.period_id == key and line.covered is not None
+                    and line.disposition != "replaced" for line in resolved.lines):
+                raise InputError("source_id", "Target an active, supplied forecast source.")
         if status != "forecast" or field not in _ALLOWED[group] or field in grouped[key]:
             raise InputError("override", "Use one compatible override per forecast field.")
         if group == "other_income" and record.category not in ("interest", "dividends"):
@@ -285,10 +305,30 @@ def apply_scenario(baseline: Baseline, scenario: Scenario) -> AppliedScenario:
                 raise InputError("eligible_gbp", "A scenario percentage requires an explicit eligible compensation base.")
         projected[id(index[key][1])] = record
 
+    manual = {item.money.event_id: item for item in raw.ani.rsu_events}
+    for key, values in grouped.items():
+        group, original, _ = index[key]
+        if group != "vests" or not {"fmv_usd_per_share", "income_fx"}.intersection(values):
+            continue
+        detail = projected[id(original)]
+        manual_id = detail.manual_vest_id
+        if manual_id is None:
+            continue
+        record = manual.get(manual_id)
+        if record is None or record.money.source_status != "forecast" or manual_id in replaced:
+            raise InputError("manual_vest_id", "Project only an active linked manual forecast; preserve actual evidence.")
+        grant = next((item for item in raw.grants if item.source.event_id == detail.vest.grant_id), None)
+        if grant is None:
+            raise InputError("grant_id", "Supply the linked grant for the forecast vest.")
+        value = value_vest(detail.link_grant(grant), FxRates((*raw.rates, *new_rates)))
+        # Explicit manual canonical records retain M2's entered-penny semantics.
+        amount = None if value.employment_gbp is None else Decimal(display_gbp(value.employment_gbp))
+        projected[id(record)] = replace(record, money=replace(record.money, amount_gbp=amount))
+
     def project(records: Any) -> tuple[Any, ...]:
         return tuple(projected.get(id(record), record) for record in records)
 
-    ani = replace(raw.ani, bonuses=project(raw.ani.bonuses), benefits=project(raw.ani.benefits),
+    ani = replace(raw.ani, rsu_events=project(raw.ani.rsu_events), bonuses=project(raw.ani.bonuses), benefits=project(raw.ani.benefits),
                   other_income=project(raw.ani.other_income), adjustments=project(raw.ani.adjustments),
                   payroll_reductions=project(raw.ani.payroll_reductions),
                   target_gbp=raw.ani.target_gbp if scenario.target_gbp is None else scenario.target_gbp)

@@ -308,3 +308,87 @@ def test_changed_scenario_clears_external_cgt_band_and_retains_original_evidence
 def test_invalid_target_buffer(kwargs):
     with pytest.raises(InputError):
         scenario(**kwargs)
+
+
+def manual_baseline(amount="800", key="manual"):
+    from test_rsu import vest
+    base = baseline()
+    manual = vest(key, amount, ON.isoformat(), "forecast", label="Original synthetic label")
+    return replace(base, inputs=replace(base.inputs,
+        ani=replace(base.inputs.ani, rsu_events=(manual,)),
+        vests=(replace(base.inputs.vests[0], manual_vest_id=key),)))
+
+
+@pytest.mark.parametrize("field,value,expected", [
+    ("fmv_usd_per_share", Decimal(12), Fraction(960)),
+    ("income_fx", Decimal("0.75"), Fraction(750)),
+    ("fmv_usd_per_share", Decimal("10.00001"), Fraction("800.0008")),
+])
+@pytest.mark.parametrize("key", ["manual", "vest"])
+def test_linked_manual_forecast_is_projected_with_canonical_pennies(field, value, expected, key):
+    from vestor_domain.primitives import display_gbp
+    base = manual_baseline(key=key)
+    assert calculate_m2(base.inputs).ani.ani_gbp == 80800
+    with localcontext() as context:
+        context.prec = 3
+        applied = apply_scenario(base, scenario(override("vest", field, value)))
+        result = calculate_m2(applied.inputs)
+    assert result.ani.ani_gbp == 80000 + Fraction(display_gbp(expected))
+    assert result.vests[0].employment_gbp == expected
+    manual = applied.inputs.ani.rsu_events[0]
+    assert manual.taxable_gbp == Fraction(display_gbp(expected))
+    assert manual.money.event_id == key and manual.label == "Original synthetic label"
+    assert base.inputs.ani.rsu_events[0].taxable_gbp == 800
+    assert applied.baseline is base
+
+
+@pytest.mark.parametrize("status,replaced", [("actual", False), ("forecast", True)])
+def test_actual_or_replaced_linked_manual_evidence_is_protected(status, replaced):
+    from test_rsu import vest
+    base = manual_baseline()
+    manual = base.inputs.ani.rsu_events[0]
+    manual = replace(manual, money=replace(manual.money, source_status=status))
+    records = (manual,)
+    if replaced:
+        records += (vest("confirmed", "820", ON.isoformat(), replaces="manual"),)
+    base = replace(base, inputs=replace(base.inputs, ani=replace(base.inputs.ani, rsu_events=records)))
+    with pytest.raises(InputError):
+        apply_scenario(base, scenario(override("vest", "fmv_usd_per_share", Decimal(12))))
+    assert base.inputs.ani.rsu_events[0].money.amount_gbp == 800
+
+
+def test_noop_price_keeps_fractional_manual_canonical_penny_contract():
+    base = manual_baseline("0.01")
+    detail = replace(base.inputs.vests[0], gross_usd=Decimal("0.01"), vest=replace(
+        base.inputs.vests[0].vest, quantity=Decimal(1), fmv_usd_per_share=Decimal("0.00625")))
+    base = replace(base, inputs=replace(base.inputs, vests=(detail,)))
+    before = calculate_m2(base.inputs)
+    result = calculate_m2(apply_scenario(base, scenario(
+        override("vest", "fmv_usd_per_share", Decimal("0.00625")))).inputs)
+    assert before.ani.ani_gbp == result.ani.ani_gbp == Fraction("80000.01")
+    assert before.vests[0].employment_gbp == result.vests[0].employment_gbp == Fraction("0.005")
+
+
+def test_partial_benefit_actual_keeps_future_forecast_editable():
+    from test_benefits import actual
+    forecast = benefit()
+    confirmed = actual(start="2026-04-06", end="2026-10-31", taxable_gbp=Decimal(1400))
+    base = Baseline("revision-1", M2Inputs(inputs(benefits=(forecast, confirmed))))
+    applied = apply_scenario(base, scenario(override("annual", "taxable_gbp", Decimal(3000))))
+    assert calculate_m2(base.inputs).ani.ani_gbp == Fraction(6017080, 73)
+    assert calculate_m2(applied.inputs).ani.ani_gbp == Fraction(6035800, 73)
+    assert applied.inputs.ani.benefits[1] is confirmed
+    fully_confirmed = replace(confirmed, dates=forecast.dates)
+    base = replace(base, inputs=replace(base.inputs, ani=replace(base.inputs.ani,
+        benefits=(forecast, fully_confirmed))))
+    with pytest.raises(InputError):
+        apply_scenario(base, scenario(override("annual", "taxable_gbp", Decimal(3000))))
+
+
+def test_equal_canonical_ids_do_not_allow_unrelated_third_collision():
+    base = manual_baseline(key="vest")
+    assert apply_scenario(base, scenario()).inputs == base.inputs
+    extra = replace(base.inputs.grants[0], source=source("vest", "forecast"))
+    base = replace(base, inputs=replace(base.inputs, grants=(*base.inputs.grants, extra)))
+    with pytest.raises(InputError):
+        apply_scenario(base, scenario())
