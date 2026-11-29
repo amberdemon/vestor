@@ -87,19 +87,23 @@ class AniResult:
         return cast(dict[str, Any], _wire(self))
 
 
-def _wire(value: Any) -> Any:
+def _wire(value: Any, *, ratio_fields: frozenset[str] = frozenset(), display_money: bool = True) -> Any:
     """Retain exact fractions and all dated source evidence without JSON floats."""
     if isinstance(value, Fraction):
-        return {"numerator": str(value.numerator), "denominator": str(value.denominator),
-                "display_gbp": display_gbp(value)}
+        result = {"numerator": str(value.numerator), "denominator": str(value.denominator)}
+        if display_money:
+            result["display_gbp"] = display_gbp(value)
+        return result
     if isinstance(value, Decimal):
         return str(value)
     if isinstance(value, date):
         return value.isoformat()
     if is_dataclass(value) and not isinstance(value, type):
-        return {field.name: _wire(getattr(value, field.name)) for field in fields(value)}
+        return {field.name: _wire(getattr(value, field.name), ratio_fields=ratio_fields,
+                                 display_money=display_money and field.name not in ratio_fields)
+                for field in fields(value)}
     if isinstance(value, tuple):
-        return [_wire(item) for item in value]
+        return [_wire(item, ratio_fields=ratio_fields, display_money=display_money) for item in value]
     return value
 
 
